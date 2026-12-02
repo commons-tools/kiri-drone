@@ -7,7 +7,33 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#ece8e1">
 <title>霧のドローン — bourdon de brume</title>
+<!--
+  ============================================================
+  霧のドローン — コードの読み方ガイド
+  ============================================================
+  このファイル1枚に、ぜんぶ入っています（HTML・CSS・JavaScript）。
+  上から順に、こう並んでいます。
+
+  1. style の中 ……… 見た目（CSS）。色、ボタン、バー、引き出しの形
+  2. body の HTML …… 画面の部品。canvas（墨を描く紙）、ボタン、選択欄
+  3. script の中 …… 動き（JavaScript）。ここがいちばん長い。中は7つに分かれています
+       ① 音の決まりごと …… キー、音階、響き（和音）の比の表
+       ② 音の仕組み ………… Web Audio で音をつくって、つないで、鳴らす
+       ③ なぞる声・滴・傾き … 指やペンで鳴る音、置いた滴（おりん）、傾き
+       ④ 見た目（霧と墨）…… canvas に霧と墨を描く。1秒に約60回描き直す
+       ⑤ 操作 ……………………… 指やペンの動き、ボタン、選択欄
+       ⑥ 拍（リズム）………… 太鼓・リム・木魚の合成と、16マスの打ち込み
+       ⑦ 録音、はじめる ……… 鳴っている音を録る／最初のタップで音を出す
+
+  はじめて読むなら、①（表なので読みやすい）→ ②の setupAudio()（音のつながり）
+  → ⑥の hitKick()（ひとつの音のつくり方）の順がおすすめです。
+  検索（⌘F）で「①」「②」…と打つと、その場所へ飛べます。
+  ============================================================
+-->
 <style>
+  /* ===== 色と書体 =====
+     :root に書いた「--名前」は CSS変数。あとで var(--名前) で呼び出す。
+     色を変えたいときは、ここだけ直せば全体が変わる */
   :root {
     --paper: #ece8e1;
     --ink: #2a2a2e;
@@ -164,9 +190,11 @@
 </head>
 <body>
 
+<!-- 墨と霧を描く「紙」。画面いっぱいに広がっている。絵はぜんぶ JavaScript で描く -->
 <canvas id="c"></canvas>
 <div class="keyname" id="keyname"></div>
 
+<!-- はじめの画面。ブラウザは「最初のタップ」がないと音を出せない決まりなので、ここで1回押してもらう -->
 <div class="start" id="start">
   <h1>霧のドローン</h1>
   <p class="sub">bourdon de brume</p>
@@ -176,6 +204,7 @@
   <button id="go">はじめる</button>
 </div>
 
+<!-- 上のバー：「選ぶもの」。class="hidden" は、はじめは隠しておく印（はじめるを押すと外れる） -->
 <div class="bar top hidden" id="bar">
   <div class="seg" id="mode">
     <button data-m="draw" class="on">なぞる</button>
@@ -201,6 +230,7 @@
   <button class="btn" id="beatbtn">拍</button>
 </div>
 
+<!-- 拍（リズム）の引き出し。16マスの点は、JavaScript があとから並べる（⑥） -->
 <div class="beat hidden" id="beat">
   <div class="head">
     <button class="btn" id="beatplay">鳴らす</button>
@@ -212,6 +242,7 @@
   <div id="beatrows"></div>
 </div>
 
+<!-- 録音が終わったときに出る小さな窓 -->
 <div class="recpanel hidden" id="recpanel">
   <span id="recinfo">録音できました</span>
   <button class="btn on" id="recsave">保存する</button>
@@ -220,6 +251,7 @@
 
 <button class="panic hidden" id="panic" aria-label="ぜんぶ止める">ぜんぶ止める</button>
 
+<!-- 下のバー：「すること」 -->
 <div class="bar bottom hidden" id="bar2">
   <button class="btn hidden" id="tilt">傾き</button>
   <button class="btn" id="inkbtn">墨を消す</button>
@@ -229,13 +261,40 @@
 </div>
 
 <script>
+/*
+  ---- JavaScript の読み方メモ（よく出てくる書き方） ----
+  const x = 1;            変わらない値に名前をつける（定数）
+  let x = 1;              あとで変わる値に名前をつける（変数）
+  function f(a, b) {…}    「f」という名前の手順（関数）。a, b は渡す材料
+  x => x * 2              短い関数の書き方（アロー関数）。「x を受け取って x*2 を返す」
+  { a: 1, b: 2 }          名前つきの入れ物（オブジェクト）。x.a で取り出す
+  [1, 2, 3]               並んだ入れ物（配列）。x[0] で1つ目を取り出す
+  arr.forEach(x => …)     配列の1つずつに、同じことをする
+  arr.map(x => …)         配列の1つずつを作りかえて、新しい配列にする
+  el.addEventListener("click", …)   ボタンなどが「押されたら」することを登録する
+  a ? b : c               a なら b、ちがえば c（短い if）
+  `文字${x}`               文字の中に値を埋めこむ書き方
+
+  ---- Web Audio の読み方メモ ----
+  音は「部品（ノード）」を線でつないでつくる。モジュラーシンセと同じ考え方。
+  ctx.createOscillator()  発振器（音のもと）。sine＝サイン波、triangle＝三角波 など
+  ctx.createGain()        音量つまみ（VCA）
+  ctx.createBiquadFilter() フィルター（lowpass＝高い音を削る＝こもらせる）
+  ctx.createConvolver()   リバーブ（残響）
+  a.connect(b)            a の出口を b の入口につなぐ（パッチケーブル）
+  param.setTargetAtTime(値, 時刻, 速さ)   つまみを、その時刻から、なめらかに値へ動かす
+  ctx.currentTime         いまの時刻（秒）。音の予定はこれを基準にする
+*/
+// (() => { … })(); は「この中だけで使う名前を、外にもらさない」ための包み。いちばん最後で閉じている
 (() => {
   // =========================================================
-  // 音の決まりごと
+  // ① 音の決まりごと
+  //    ここは「表」だけ。数字を変えると、音階や響きが変わる
   // =========================================================
   const KEYS = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
   const KEY_JA = ["ハ","嬰ハ","ニ","嬰ニ","ホ","ヘ","嬰ヘ","ト","嬰ト","イ","嬰イ","ロ"];
   // 純正律の比（基音に対する割合）
+  // 例：3/2 は「基音の1.5倍の高さ」＝5度上。5/4 は長3度、6/5 は短3度
   const SCALES = {
     penta:  [1, 9/8, 5/4, 3/2, 5/3],                 // ペンタトニック
     miyako: [1, 16/15, 4/3, 3/2, 8/5],               // 都節（日本の陰の音階）
@@ -261,6 +320,7 @@
   let chordName = "utsuro";
 
   // 低いオクターブの基音（C2 ≒ 65.4Hz）
+  // i はキーの番号（0＝C, 1＝C#, … 11＝B）。半音上がるごとに「2の12乗根」倍になる（平均律）
   const keyFreq = i => 65.406 * Math.pow(2, i / 12);
 
   let keyIndex = Math.floor(Math.random() * 12);   // 起動ごとに変わる
@@ -268,12 +328,21 @@
   let mode = "draw";
 
   // =========================================================
-  // 音の仕組み（Web Audio）
+  // ② 音の仕組み（Web Audio）
+  //    音のつながり（信号の流れ）はこうなっている：
+  //
+  //    通奏低音 → droneFilter ─┐
+  //    なぞる声・滴 → voiceBus ─┼→ dryBus（じか）────────┐
+  //    拍（リズム）→ beatBus ───┤                         ├→ master → comp → limiter → スピーカー
+  //                             └→ reverb（霧）→ wet ─────┘                     └→ 録音
+  //    低い太鼓 ─────────────────────────────────────────→ master（重低音は霧を通さず、じかに）
   // =========================================================
   let outNode = null;
   let ctx, master, dryBus, reverb, voiceBus, droneFilter, droneParts = [], running = false;
   let upperBus, chordSet = null;   // いま鳴っている和音の音たち
 
+  // 通奏低音の「1本」をつくる。サイン波と三角波を、ほんの少しずらして重ねる（うなりが出る）
+  // ratio：基音に対する高さ、level：音量、n：何本目か（揺れの速さをずらす）、dest：つなぎ先
   function makeDronePart(ratio, level, n, dest) {
     const g = ctx.createGain(); g.gain.value = level;
     lfo(0.05 + n * 0.023, level * 0.45, g.gain);    // 音量がゆっくり揺れる
@@ -305,6 +374,8 @@
     droneParts = droneParts.concat(parts);
   }
 
+  // リバーブの「響きのかたち」をつくる。ザーッという雑音が、seconds 秒かけて消えていく形。
+  // これを ConvolverNode に入れると、どんな音もその形で響く（＝霧の残響）
   function makeImpulse(seconds) {
     const rate = ctx.sampleRate, len = Math.floor(rate * seconds);
     const buf = ctx.createBuffer(2, len, rate);
@@ -317,6 +388,7 @@
     return buf;
   }
 
+  // LFO（ゆっくり揺れる発振器）。target のつまみを、1秒に freq 回、depth の幅だけ揺らす
   function lfo(freq, depth, target) {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
@@ -325,6 +397,7 @@
     return o;
   }
 
+  // はじめるを押したときに1回だけ呼ばれる。上の図の「つながり」をここで全部つくる
   function setupAudio() {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     // iPhoneのマナーモードでも鳴るように（対応しているSafariのみ）
@@ -368,6 +441,7 @@
     running = true;
   }
 
+  // キーを変える。鳴っている低音の高さを、1秒ほどかけてなめらかに移す
   function setKey(i) {
     keyIndex = i;
     document.getElementById("keyname").textContent = KEYS[i] + "　" + KEY_JA[i] + "調";
@@ -400,7 +474,12 @@
   // 画面の縦位置 → 音の明るさ（上ほど明るい）
   const brightAt = yNorm => 300 * Math.pow(14, 1 - yNorm);
 
+  // ---------------------------------------------------------
+  // ③ なぞる声・滴・傾き
+  // ---------------------------------------------------------
   // ---- なぞるときの声 ----
+  // 指やペン1本ごとに「声」を1つつくる（voiceOn）、動かす（voiceMove）、離したら消す（voiceOff）。
+  // voices は「指の番号 → その声」の対応表（Map）。指を2本使えば、声も2つになる
   const voices = new Map();
   function voiceOn(id, x, y, pressure) {
     const t = ctx.currentTime;
@@ -455,6 +534,7 @@
     [8.93, 0.13,  3, 2.10],
     [13.34, 0.06, 1.8, 2.80],
   ];
+  // 滴を1回鳴らす。BOWL の表の倍音を、それぞれ2本ずつ重ねて、ゆっくり消していく
   function ring(freq, x, y) {
     const t = ctx.currentTime;
     // 高すぎるとキンキンするので、ボウルの基音は1オクターブ下げる
@@ -481,11 +561,13 @@
       longest = Math.max(longest, decay);
     });
   }
+  // 滴を置く（最大9つ）。period は鳴る間隔（7〜16秒のあいだで、滴ごとにばらばら）
   function addDrop(x, y) {
     if (drops.length >= 9) drops.shift();
     const d = { x, y, freq: noteAt(x), period: 7 + Math.random() * 9, next: 0, born: performance.now(), rings: [] };
     drops.push(d);
   }
+  // 押した場所に滴があるか調べる（あれば、その番号を返す。なければ -1）
   function hitDrop(x, y) {
     const W = canvas.width, H = canvas.height;
     return drops.findIndex(d => Math.hypot((d.x - x) * W, (d.y - y) * H) < 28 * dpr);
@@ -502,6 +584,7 @@
     param.setTargetAtTime(value, t, tc);
   }
   let lastTiltApply = 0;
+  // スマホの傾きが変わるたびに呼ばれる。gamma＝左右の傾き、beta＝前後の傾き（角度）
   function onTilt(e) {
     if (!ctx || !tiltOn || e.gamma == null || e.beta == null) return;
     // 傾きの知らせは1秒に何十回も来るので、音に反映するのは1秒に10回まで
@@ -523,7 +606,9 @@
   }
 
   // =========================================================
-  // 見た目（霧と墨）
+  // ④ 見た目（霧と墨）
+  //    canvas は「絵の具で塗る紙」。draw() が1秒に約60回呼ばれて、毎回ぜんぶ描き直す。
+  //    墨は、見えない紙（wet・dry・trace）を何枚か重ねて表現している
   // =========================================================
   const canvas = document.getElementById("c");
   const g2 = canvas.getContext("2d");
@@ -536,6 +621,7 @@
   const INK_SCALE = 0.5;
   const mk = () => { const c = document.createElement("canvas"); return [c, c.getContext("2d")]; };
   const [wet, wk] = mk(), [dry, dk] = mk(), [trace, rk] = mk(), [tmp, tk] = mk(), [cp, ck] = mk();
+  // 画面の大きさが変わったら、紙の大きさも合わせる（dpr は Retina 画面の細かさ）
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
@@ -546,6 +632,7 @@
   addEventListener("resize", resize); resize();
 
   let lastInk = 0;
+  // 墨の線を1本引く（q から p まで、太さ w）。影（shadowBlur）でにじみを出している
   function inkSegment(q, p, w) {
     lastInk = performance.now();
     const W = wet.width, H = wet.height, k = dpr * INK_SCALE;
@@ -568,6 +655,7 @@
   const BLEED_KEEP = 0.9;  // もとの墨を残す濃さ
   const BLEED_MIX  = 0.18; // 重ねる、ぼかした墨の濃さ（大きいほど、にじむ）
   let frame = 0, fadeFrame = 0, erasing = 0;
+  // 毎コマ呼ばれて、墨を少しずつ動かす：にじませる → 乾かす → 薄くする → うっすら残す
   function updateInk() {
     // 「墨を消す」：ふわりと薄くしてから消す
     if (erasing > 0) {
@@ -617,11 +705,13 @@
     }
   }
 
+  // 霧のかたまり7つ。位置・大きさ・漂う速さ・濃さを、それぞればらばらに決める
   const mist = Array.from({ length: 7 }, (_, i) => ({
     x: Math.random(), y: Math.random(), r: 0.25 + Math.random() * 0.35,
     sx: (Math.random() - 0.5) * 0.00004, sy: (Math.random() - 0.5) * 0.00003, a: 0.05 + Math.random() * 0.05
   }));
 
+  // 1コマ描く：紙の色 → 霧 → 墨 → 滴と波紋。最後に「次のコマもお願い」と頼む（requestAnimationFrame）
   function draw(now) {
     const W = canvas.width, H = canvas.height;
     g2.fillStyle = "#ece8e1"; g2.fillRect(0, 0, W, H);
@@ -668,11 +758,16 @@
   requestAnimationFrame(draw);
 
   // =========================================================
-  // 操作
+  // ⑤ 操作
+  //    pointer イベントは、指・ペン・マウスをまとめて扱える仕組み。
+  //    pointerdown＝触れた、pointermove＝動いた、pointerup＝離した
   // =========================================================
   const live = new Map();   // pointerId → 直前の位置
+  // 触れた位置を 0〜1 の割合にする（左端0・右端1、上端0・下端1）
   function pos(e) { return { x: e.clientX / innerWidth, y: e.clientY / innerHeight }; }
+  // 筆圧（Apple Pencil のときだけ。指は 0.6 で固定）
   function press(e) { return e.pointerType === "pen" ? Math.max(0.1, e.pressure || 0.5) : 0.6; }
+  // 墨の線の太さ（筆圧で変わる）
   function width(e) { return e.pointerType === "pen" ? 4 + 18 * (e.pressure || 0.5) : 12; }
 
   canvas.addEventListener("pointerdown", e => {
@@ -762,7 +857,10 @@
   }
   document.getElementById("panic").addEventListener("click", () => { if (recorder) stopRec(); if (beatOn) beatStop(); panic(); });
 
-  // ===== 拍（リズム） =====
+  // =========================================================
+  // ⑥ 拍（リズム）
+  //    16マス＝1小節を16に分けた「16分音符」。速さ66なら、1マスは 60÷66÷4 ≒ 0.23秒
+  // =========================================================
   // 音はすべてその場で合成する（サンプル音源なし）。霧のリバーブにたっぷり送って、遠くで鳴っているようにする
   const BEAT_TRACKS = [
     { id: "kick", name: "低い太鼓" },   // 808風のキック：低いサイン波の音程を下げていく
@@ -777,6 +875,7 @@
     sazanami:{ name: "さざなみ", kick: [0, 10],      rim: [7, 15],     moku: [2, 5, 9, 13] },
     massara: { name: "まっさら", kick: [],           rim: [],          moku: [] },
   };
+  // いまの打ち込み。true のマスで鳴る
   const pattern = { kick: Array(16).fill(false), rim: Array(16).fill(false), moku: Array(16).fill(false) };
   function loadPreset(k) {
     const pr = BEAT_PRESETS[k];
@@ -786,6 +885,7 @@
 
   let beatBus = null, beatDry = null, beatSend = null, kickBus = null, kickSend = null, kickShape = null;
   let beatOn = false, beatStep = 0, beatNext = 0, beatTimer = null, tempo = 66, beatMist = 0.7;
+  // 拍のための「つながり」を、最初に鳴らしたときに1回だけつくる
   function setupBeat() {
     if (beatBus) return;
     beatBus = ctx.createGain(); beatBus.gain.value = 0.9;
@@ -837,6 +937,7 @@
     cg.gain.setValueAtTime(0.35 * vel, t); cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
     c.connect(cg).connect(kickShape); c.start(t); c.stop(t + 0.05);
   }
+  // 縁を打つ：2つの四角い波（1710Hz と 455Hz）を、ごく短く鳴らす。808 のリムショットと同じ考え方
   function hitRim(t, vel) {
     const g = ctx.createGain(), bp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter();
     bp.type = "bandpass"; bp.frequency.value = 1750; bp.Q.value = 3;
@@ -847,6 +948,7 @@
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
     bp.connect(hp).connect(g).connect(beatBus);
   }
+  // 木魚：短い「ポク」。木らしさは、整数倍からずれた倍音（2.71倍）で出している
   function hitMoku(t, vel) {
     let f = keyFreq(keyIndex) * 8; while (f > 720) f /= 2; while (f < 380) f *= 2;   // 主音の高さに合わせる
     const g = ctx.createGain(), o = ctx.createOscillator(), o2 = ctx.createOscillator();
@@ -860,9 +962,11 @@
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
     g.connect(beatBus); o.start(t); o2.start(t); o.stop(t + 0.2); o2.stop(t + 0.2);
   }
-  const HIT = { kick: hitKick, rim: hitRim, moku: hitMoku };
+  const HIT = { kick: hitKick, rim: hitRim, moku: hitMoku };   // 段の名前 → 鳴らす関数 の対応表
 
   // 先読みして予定を入れる（タイマーのずれで、リズムがよれないように）
+  // 25ミリ秒ごとに起きて、「これから0.12秒のあいだに鳴る音」を、正確な時刻つきで予約する。
+  // JavaScript のタイマーは少しずれるが、Web Audio の予約は正確なので、リズムがよれない
   function beatTick() {
     while (beatNext < ctx.currentTime + 0.12) {
       const step = beatStep, t = beatNext;
@@ -933,7 +1037,10 @@
   tempoIn.addEventListener("input", () => { tempo = +tempoIn.value; tempoOut.textContent = tempo; });
   document.getElementById("mist").addEventListener("input", e => setMist(e.target.value / 100));
 
-  // ===== 録音 =====
+  // =========================================================
+  // ⑦ 録音
+  //    MediaRecorder（ブラウザの録音機）に、いちばん最後の音（limiter の出口）をつないで録る
+  // =========================================================
   // 鳴っている音（リバーブ込み）をそのまま録る。iPhone・iPadでは m4a、ほかでは webm になることが多い
   const recBtn = document.getElementById("rec");
   const recPanel = document.getElementById("recpanel");
@@ -1036,7 +1143,9 @@
     } catch (e) { tiltBtn.textContent = "傾きは使えません"; }
   });
 
+  // =========================================================
   // はじめる（音を出すには、最初のタップが必要）
+  // =========================================================
   setKey(keyIndex);
   document.getElementById("go").addEventListener("click", () => {
     setupAudio(); ctx.resume();
