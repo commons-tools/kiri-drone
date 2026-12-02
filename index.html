@@ -40,6 +40,12 @@
     pointer-events: none;
   }
   .bar button, .bar select { min-height: 36px; touch-action: manipulation; }
+  /* スマホの縦向き：段と段のあいだを広げて、押し間違えを防ぐ */
+  @media (orientation: portrait) and (max-width: 600px) {
+    .bar { row-gap: 14px; padding-top: calc(16px + env(safe-area-inset-top)); padding-bottom: 22px; }
+    .bar > * { margin-bottom: 6px; }
+    .bar button, .bar select { min-height: 40px; }
+  }
   .bar > * { pointer-events: auto; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
   .seg button {
