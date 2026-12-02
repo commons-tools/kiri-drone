@@ -115,6 +115,16 @@
     border: 0; border-radius: 999px; padding: 12px 14px; min-height: 40px;
     touch-action: manipulation; cursor: pointer;
   }
+
+  /* 録音 */
+  #rec.recording { background: #7a2e2a; border-color: #7a2e2a; color: var(--paper); }
+  .recpanel {
+    position: fixed; z-index: 21; left: 50%; transform: translateX(-50%);
+    bottom: calc(128px + env(safe-area-inset-bottom));
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+    background: rgba(236,232,225,0.94); border: 1px solid var(--line); border-radius: 18px;
+    padding: 12px 14px; font-size: 13px; color: var(--ink-soft); max-width: calc(100vw - 24px);
+  }
 </style>
 </head>
 <body>
@@ -155,6 +165,12 @@
   </label>
 </div>
 
+<div class="recpanel hidden" id="recpanel">
+  <span id="recinfo">録音できました</span>
+  <button class="btn on" id="recsave">保存する</button>
+  <button class="btn" id="recdrop">捨てる</button>
+</div>
+
 <button class="panic hidden" id="panic" aria-label="ぜんぶ止める">ぜんぶ止める</button>
 
 <div class="bar bottom hidden" id="bar2">
@@ -162,6 +178,7 @@
   <button class="btn" id="inkbtn">墨を消す</button>
   <button class="btn" id="clear">滴を消す</button>
   <button class="btn" id="mute">止める</button>
+  <button class="btn hidden" id="rec">録る</button>
 </div>
 
 <script>
@@ -206,6 +223,7 @@
   // =========================================================
   // 音の仕組み（Web Audio）
   // =========================================================
+  let outNode = null;
   let ctx, master, dryBus, reverb, voiceBus, droneFilter, droneParts = [], running = false;
   let upperBus, chordSet = null;   // いま鳴っている和音の音たち
 
@@ -269,6 +287,7 @@
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -18; comp.ratio.value = 3;
     master.connect(comp).connect(ctx.destination);
+    outNode = comp;                                            // 録音はここから取る
 
     reverb = ctx.createConvolver(); reverb.buffer = makeImpulse(7);
     const wet = ctx.createGain(); wet.gain.value = 0.6;
@@ -690,7 +709,75 @@
     master.gain.setTargetAtTime(0, t, 0.05);
     running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on");
   }
-  document.getElementById("panic").addEventListener("click", panic);
+  document.getElementById("panic").addEventListener("click", () => { if (recorder) stopRec(); panic(); });
+
+  // ===== 録音 =====
+  // 鳴っている音（リバーブ込み）をそのまま録る。iPhone・iPadでは m4a、ほかでは webm になることが多い
+  const recBtn = document.getElementById("rec");
+  const recPanel = document.getElementById("recpanel");
+  const recInfo = document.getElementById("recinfo");
+  let recorder = null, recChunks = [], recStart = 0, recTimer = null, recBlob = null, recExt = "m4a", recDest = null;
+  const REC_TYPES = [["audio/mp4", "m4a"], ["audio/webm;codecs=opus", "webm"], ["audio/webm", "webm"], ["audio/ogg;codecs=opus", "ogg"]];
+  if (typeof MediaRecorder !== "undefined") recBtn.classList.remove("hidden");
+  const fmt = sec => Math.floor(sec / 60) + ":" + String(Math.floor(sec % 60)).padStart(2, "0");
+
+  function startRec() {
+    if (!ctx || !outNode) return;
+    if (!recDest) { recDest = ctx.createMediaStreamDestination(); outNode.connect(recDest); }
+    const found = REC_TYPES.find(([t]) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    const opts = { audioBitsPerSecond: 192000 };
+    if (found) { opts.mimeType = found[0]; recExt = found[1]; }
+    try { recorder = new MediaRecorder(recDest.stream, opts); }
+    catch (e) { recorder = new MediaRecorder(recDest.stream); recExt = "m4a"; }
+    recChunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = () => {
+      recBlob = new Blob(recChunks, { type: recorder.mimeType || "audio/mp4" });
+      if ((recorder.mimeType || "").includes("webm")) recExt = "webm";
+      else if ((recorder.mimeType || "").includes("ogg")) recExt = "ogg";
+      else recExt = "m4a";
+      recorder = null;
+      recInfo.textContent = "録音できました（" + fmt((performance.now() - recStart) / 1000) + "）";
+      recPanel.classList.remove("hidden");
+    };
+    recorder.start(1000);
+    recStart = performance.now();
+    recBtn.classList.add("recording");
+    recBtn.textContent = "● 0:00";
+    recTimer = setInterval(() => { recBtn.textContent = "● " + fmt((performance.now() - recStart) / 1000); }, 500);
+  }
+  function stopRec() {
+    clearInterval(recTimer);
+    recBtn.classList.remove("recording"); recBtn.textContent = "録る";
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+  }
+  recBtn.addEventListener("click", () => {
+    if (recorder) { stopRec(); return; }
+    recPanel.classList.add("hidden"); recBlob = null;
+    if (!running) { ctx.resume(); glide(master.gain, 0.8, 1.2); running = true; muteBtn.textContent = "止める"; muteBtn.classList.remove("on"); }
+    startRec();
+  });
+
+  function recName() {
+    const d = new Date(), z = n => String(n).padStart(2, "0");
+    return `kiri-drone-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.${recExt}`;
+  }
+  document.getElementById("recsave").addEventListener("click", async () => {
+    if (!recBlob) return;
+    const name = recName();
+    const file = new File([recBlob], name, { type: recBlob.type });
+    // iPhone・iPadでは共有シートを出す（「ファイルに保存」やAirDropを選べる）
+    if (navigator.canShare && navigator.canShare({ files: [file] }) && ("ontouchstart" in window)) {
+      try { await navigator.share({ files: [file], title: "霧のドローン" }); recPanel.classList.add("hidden"); return; }
+      catch (e) { if (e.name === "AbortError") return; }
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(recBlob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    recPanel.classList.add("hidden");
+  });
+  document.getElementById("recdrop").addEventListener("click", () => { recBlob = null; recPanel.classList.add("hidden"); });
 
   muteBtn.addEventListener("click", () => {
     if (!ctx) return;
