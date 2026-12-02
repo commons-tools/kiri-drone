@@ -116,6 +116,41 @@
     touch-action: manipulation; cursor: pointer;
   }
 
+  /* ===== 拍（リズム）の引き出し ===== */
+  .beat {
+    position: fixed; z-index: 21; left: 50%; transform: translateX(-50%);
+    top: 70px;                            /* 開くときに、上のバーのすぐ下へ合わせる */
+    width: min(560px, calc(100vw - 16px)); box-sizing: border-box;
+    background: rgba(236,232,225,0.96); border: 1px solid var(--line); border-radius: 18px;
+    padding: 12px 12px 14px; font-size: 12px; color: var(--ink-soft);
+    box-shadow: 0 6px 30px rgba(42,42,46,0.08);
+  }
+  .beat .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 10px; }
+  .beat .head .btn { min-height: 34px; padding: 5px 12px; font-size: 12px; }
+  .beat .head .close { margin-left: auto; border: 0; font-size: 18px; padding: 2px 8px; color: var(--ink-soft); }
+  .beat .knob { display: inline-flex; align-items: center; gap: 6px; }
+  .beat .knob output { min-width: 2.2em; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .beat input[type=range] { width: 92px; accent-color: #2a2a2e; }
+  .beat select { font-size: 12px; padding: 5px 10px; min-height: 34px; }
+  .beat .row { margin-top: 8px; }
+  .beat .row .name { font-family: var(--mincho); letter-spacing: 0.15em; margin: 0 0 3px 2px; color: var(--ink-soft); }
+  .beat .steps { display: grid; grid-template-columns: repeat(16, 1fr); column-gap: 2px; }
+  .beat .steps button {
+    height: 32px; border: 0; padding: 0; background: transparent; cursor: pointer;
+    touch-action: manipulation; position: relative;
+  }
+  .beat .steps button:nth-child(4n+1) { border-left: 1px solid rgba(42,42,46,0.10); }
+  .beat .steps button::after {          /* 点：消えているときは薄い輪、置くと墨の点 */
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%;
+    border: 1px solid rgba(42,42,46,0.28); box-sizing: border-box; transition: transform .12s;
+  }
+  .beat .steps button.on::after { background: #2a2a2e; border-color: #2a2a2e; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; }
+  .beat .steps button.now { background: rgba(42,42,46,0.07); border-radius: 6px; }
+  .beat .steps button.now.on::after { transform: scale(1.35); }
+  #beatbtn.playing { box-shadow: inset 0 0 0 2px #2a2a2e; }
+  @media (max-width: 600px) { .beat input[type=range] { width: 74px; } }
+
   /* 録音 */
   #rec.recording { background: #7a2e2a; border-color: #7a2e2a; color: var(--paper); }
   .recpanel {
@@ -163,6 +198,18 @@
       <option value="free">なし（テルミン）</option>
     </select>
   </label>
+  <button class="btn" id="beatbtn">拍</button>
+</div>
+
+<div class="beat hidden" id="beat">
+  <div class="head">
+    <button class="btn" id="beatplay">鳴らす</button>
+    <label class="knob">速さ <input type="range" id="tempo" min="40" max="110" value="66"><output id="tempoout">66</output></label>
+    <label class="knob">霧 <input type="range" id="mist" min="0" max="100" value="70"></label>
+    <select id="beatpreset" aria-label="型"></select>
+    <button class="btn close" id="beatclose" aria-label="閉じる">×</button>
+  </div>
+  <div id="beatrows"></div>
 </div>
 
 <div class="recpanel hidden" id="recpanel">
@@ -709,7 +756,153 @@
     master.gain.setTargetAtTime(0, t, 0.05);
     running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on");
   }
-  document.getElementById("panic").addEventListener("click", () => { if (recorder) stopRec(); panic(); });
+  document.getElementById("panic").addEventListener("click", () => { if (recorder) stopRec(); if (beatOn) beatStop(); panic(); });
+
+  // ===== 拍（リズム） =====
+  // 音はすべてその場で合成する（サンプル音源なし）。霧のリバーブにたっぷり送って、遠くで鳴っているようにする
+  const BEAT_TRACKS = [
+    { id: "kick", name: "低い太鼓" },   // 808風のキック：低いサイン波の音程を下げていく
+    { id: "rim",  name: "縁を打つ" },   // 808風のリムショット：短い「カッ」
+    { id: "moku", name: "木魚" },       // 木の「ポク」：キーの主音に合わせてある
+  ];
+  const BEAT_PRESETS = {
+    shizuka: { name: "しずか",   kick: [0],          rim: [12],        moku: [] },
+    aruku:   { name: "あるく",   kick: [0, 8],       rim: [4, 12],     moku: [14] },
+    otera:   { name: "おてら",   kick: [0],          rim: [],          moku: [0, 4, 8, 12] },
+    tooku:   { name: "とおく",   kick: [0, 6, 10],   rim: [12],        moku: [3, 11] },
+    sazanami:{ name: "さざなみ", kick: [0, 10],      rim: [7, 15],     moku: [2, 5, 9, 13] },
+    massara: { name: "まっさら", kick: [],           rim: [],          moku: [] },
+  };
+  const pattern = { kick: Array(16).fill(false), rim: Array(16).fill(false), moku: Array(16).fill(false) };
+  function loadPreset(k) {
+    const pr = BEAT_PRESETS[k];
+    BEAT_TRACKS.forEach(tr => { pattern[tr.id].fill(false); pr[tr.id].forEach(i => pattern[tr.id][i] = true); });
+    drawSteps();
+  }
+
+  let beatBus = null, beatDry = null, beatSend = null;
+  let beatOn = false, beatStep = 0, beatNext = 0, beatTimer = null, tempo = 66, beatMist = 0.7;
+  function setupBeat() {
+    if (beatBus) return;
+    beatBus = ctx.createGain(); beatBus.gain.value = 0.9;
+    beatDry = ctx.createGain(); beatSend = ctx.createGain();
+    beatBus.connect(beatDry).connect(dryBus);
+    beatBus.connect(beatSend).connect(reverb);
+    setMist(beatMist);
+  }
+  // 霧：上げるほど、じかの音が減ってリバーブが増える（遠くなる）
+  function setMist(v) {
+    beatMist = v;
+    if (!beatDry) return;
+    glide(beatDry.gain, 0.9 * (1 - v * 0.85), 0.1);
+    glide(beatSend.gain, 0.25 + v * 1.4, 0.1);
+  }
+
+  function hitKick(t, vel) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(118, t);
+    o.frequency.exponentialRampToValueAtTime(46, t + 0.11);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.95 * vel, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.95);
+    o.connect(g).connect(beatBus); o.start(t); o.stop(t + 1);
+  }
+  function hitRim(t, vel) {
+    const g = ctx.createGain(), bp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter();
+    bp.type = "bandpass"; bp.frequency.value = 1750; bp.Q.value = 3;
+    hp.type = "highpass"; hp.frequency.value = 380;
+    [1710, 455].forEach(f => { const o = ctx.createOscillator(); o.type = "square"; o.frequency.value = f; o.connect(bp); o.start(t); o.stop(t + 0.08); });
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.32 * vel, t + 0.001);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+    bp.connect(hp).connect(g).connect(beatBus);
+  }
+  function hitMoku(t, vel) {
+    let f = keyFreq(keyIndex) * 8; while (f > 720) f /= 2; while (f < 380) f *= 2;   // 主音の高さに合わせる
+    const g = ctx.createGain(), o = ctx.createOscillator(), o2 = ctx.createOscillator();
+    o.type = "sine"; o2.type = "triangle";
+    o.frequency.setValueAtTime(f * 1.06, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.02);
+    o2.frequency.value = f * 2.71;                                                 // 木らしい、ずれた倍音
+    const g2 = ctx.createGain(); g2.gain.value = 0.18;
+    o.connect(g); o2.connect(g2).connect(g);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.55 * vel, t + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    g.connect(beatBus); o.start(t); o2.start(t); o.stop(t + 0.2); o2.stop(t + 0.2);
+  }
+  const HIT = { kick: hitKick, rim: hitRim, moku: hitMoku };
+
+  // 先読みして予定を入れる（タイマーのずれで、リズムがよれないように）
+  function beatTick() {
+    while (beatNext < ctx.currentTime + 0.12) {
+      const step = beatStep, t = beatNext;
+      BEAT_TRACKS.forEach(tr => {
+        if (pattern[tr.id][step]) HIT[tr.id](t + Math.random() * 0.006, 0.82 + Math.random() * 0.18);  // ほんの少し揺らす
+      });
+      setTimeout(() => showNow(step), Math.max(0, (t - ctx.currentTime) * 1000));
+      beatNext += 60 / tempo / 4;
+      beatStep = (beatStep + 1) % 16;
+    }
+  }
+  function beatStart() {
+    setupBeat();
+    if (!running) { ctx.resume(); glide(master.gain, 0.8, 1.2); running = true; muteBtn.textContent = "止める"; muteBtn.classList.remove("on"); }
+    beatOn = true; beatStep = 0; beatNext = ctx.currentTime + 0.08;
+    beatTimer = setInterval(beatTick, 25); beatTick();
+    beatPlay.textContent = "やめる"; beatPlay.classList.add("on"); beatBtn.classList.add("playing");
+  }
+  function beatStop() {
+    beatOn = false; clearInterval(beatTimer); beatTimer = null;
+    beatPlay.textContent = "鳴らす"; beatPlay.classList.remove("on"); beatBtn.classList.remove("playing");
+    showNow(-1);
+  }
+
+  // 引き出しの画面
+  const beatPanel = document.getElementById("beat"), beatBtn = document.getElementById("beatbtn");
+  const beatPlay = document.getElementById("beatplay"), beatRows = document.getElementById("beatrows");
+  const presetSel = document.getElementById("beatpreset");
+  Object.entries(BEAT_PRESETS).forEach(([k, v]) => { const o = document.createElement("option"); o.value = k; o.textContent = "型：" + v.name; presetSel.appendChild(o); });
+  const cells = {};
+  BEAT_TRACKS.forEach(tr => {
+    const row = document.createElement("div"); row.className = "row";
+    const nm = document.createElement("div"); nm.className = "name"; nm.textContent = tr.name;
+    const st = document.createElement("div"); st.className = "steps";
+    cells[tr.id] = [];
+    for (let i = 0; i < 16; i++) {
+      const b = document.createElement("button"); b.setAttribute("aria-label", tr.name + " " + (i + 1));
+      b.addEventListener("click", () => { pattern[tr.id][i] = !pattern[tr.id][i]; b.classList.toggle("on", pattern[tr.id][i]); });
+      st.appendChild(b); cells[tr.id].push(b);
+    }
+    row.appendChild(nm); row.appendChild(st); beatRows.appendChild(row);
+  });
+  function drawSteps() { BEAT_TRACKS.forEach(tr => cells[tr.id].forEach((b, i) => b.classList.toggle("on", pattern[tr.id][i]))); }
+  let nowStep = -1;
+  function showNow(step) {
+    if (step !== -1 && !beatOn) return;
+    BEAT_TRACKS.forEach(tr => {
+      if (nowStep >= 0) cells[tr.id][nowStep].classList.remove("now");
+      if (step >= 0) cells[tr.id][step].classList.add("now");
+    });
+    nowStep = step;
+  }
+  loadPreset("shizuka");
+  presetSel.addEventListener("change", () => loadPreset(presetSel.value));
+  function placeBeat() {
+    const r = document.getElementById("bar").getBoundingClientRect();
+    beatPanel.style.top = Math.round(r.bottom - 6) + "px";
+  }
+  addEventListener("resize", () => { if (!beatPanel.classList.contains("hidden")) placeBeat(); });
+  beatBtn.addEventListener("click", () => {
+    placeBeat();
+    beatPanel.classList.toggle("hidden");
+    beatBtn.classList.toggle("on", !beatPanel.classList.contains("hidden"));
+  });
+  document.getElementById("beatclose").addEventListener("click", () => { beatPanel.classList.add("hidden"); beatBtn.classList.remove("on"); });
+  beatPlay.addEventListener("click", () => { if (!ctx) return; beatOn ? beatStop() : beatStart(); });
+  const tempoIn = document.getElementById("tempo"), tempoOut = document.getElementById("tempoout");
+  tempoIn.addEventListener("input", () => { tempo = +tempoIn.value; tempoOut.textContent = tempo; });
+  document.getElementById("mist").addEventListener("input", e => setMist(e.target.value / 100));
 
   // ===== 録音 =====
   // 鳴っている音（リバーブ込み）をそのまま録る。iPhone・iPadでは m4a、ほかでは webm になることが多い
