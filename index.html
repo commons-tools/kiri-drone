@@ -764,7 +764,20 @@
   }
   document.getElementById("recsave").addEventListener("click", async () => {
     if (!recBlob) return;
-    const name = recName();
+    let name = recName();
+    // claude.ai のアーティファクトの中では、アーティファクトの保存機能を使う（m4a は使えないので、同じ中身を .mp4 として渡す）
+    if (window.claude && typeof window.claude.use === "function") {
+      try {
+        const dl = await window.claude.use("downloads");
+        if (dl) {
+          await dl.save({ filename: name.replace(/\.m4a$/, ".mp4"), data: recBlob });
+          recPanel.classList.add("hidden"); return;
+        }
+      } catch (e) {
+        if (e && e.code === "declined") return;
+        if (e && e.code === "rate_limited") { recInfo.textContent = "少し待ってから、もう一度押してください"; return; }
+      }
+    }
     const file = new File([recBlob], name, { type: recBlob.type });
     // iPhone・iPadでは共有シートを出す（「ファイルに保存」やAirDropを選べる）
     if (navigator.canShare && navigator.canShare({ files: [file] }) && ("ontouchstart" in window)) {
