@@ -5,6 +5,8 @@
 
 ブラウザだけで動く、アンビエント・ドローンの小さな楽器です。iPad・iPhone・パソコンで遊べます。
 
+**▶ 遊んでみる：https://commons-tools.github.io/kiri-drone/**
+
 ![霧のドローンの画面。白い和紙のような地に、墨でなぞった線と、置いた滴が見える](screenshot.png)
 
 ## 遊び方
@@ -37,9 +39,13 @@ Claude と話しながら作りました。
 
 ## 公開
 
-- いちばん手軽な試し方：このリポジトリの GitHub Pages
-- iPhone で傾きを使うには、https で開く必要があります
+- GitHub Pages で公開しています：https://commons-tools.github.io/kiri-drone/
+- iPhone で傾きを使うには、https で開く必要があります（GitHub Pages は https です）
+
+## ライセンス
+
+MIT License。くわしくは [LICENSE](LICENSE) を見てください。
 
 ## 作った人
 
-小山みなみ（minamix）
+小山みなみ（minamix）／ [commons-tools](https://github.com/commons-tools)
