@@ -59,6 +59,8 @@
     label.sel .lbl { display: none; }        /* 「キー」「音階」の文字は省く（中身で分かるので） */
     #key { width: 4.6em; }
     #scale { max-width: 9.6em; }
+    #chord { max-width: 9.6em; }
+    .bar.top { row-gap: 12px; }
     .keyname { display: none; }              /* キー名は上の選択欄に出ているので隠す */
   }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
@@ -137,6 +139,9 @@
   <label class="sel"><span class="lbl">キー</span>
     <select id="key"></select>
   </label>
+  <label class="sel"><span class="lbl">響き</span>
+    <select id="chord"></select>
+  </label>
   <label class="sel"><span class="lbl">音階</span>
     <select id="scale">
       <option value="penta">ペンタトニック</option>
@@ -176,6 +181,19 @@
     ritsu:  [1, 9/8, 4/3, 3/2, 5/3],                 // 律音階（雅楽）
     free:   null,                                    // 音階なし（テルミンのように連続）
   };
+  // 低音の響き（通奏低音の上に重ねる音。基音に対する純正律の比）
+  // 名前は気分で。むずかしい和音名は、選択肢の中に小さく添える
+  const CHORDS = {
+    utsuro:   { name: "うつろ（5度）",       up: [3/2, 2] },              // 空っぽの5度：いままでの響き
+    sukitoru: { name: "すきとおる（sus2）",   up: [3/2, 2, 9/4] },         // 5度＋9度
+    ogosoka:  { name: "おごそか（sus4）",     up: [4/3, 3/2, 2] },         // 4度＋5度
+    hirogaru: { name: "ひろがる（add9）",     up: [5/4, 3/2, 9/4] },       // 長3度＋5度＋9度
+    yume:     { name: "ゆめ（maj7）",         up: [5/4, 3/2, 15/8] },      // 長3度＋5度＋長7度
+    fukai:    { name: "ふかい（m9）",         up: [6/5, 3/2, 9/5, 9/4] },  // 短3度＋5度＋短7度＋9度
+  };
+  const CHORD_KEYS = Object.keys(CHORDS);
+  let chordName = "utsuro";
+
   // 低いオクターブの基音（C2 ≒ 65.4Hz）
   const keyFreq = i => 65.406 * Math.pow(2, i / 12);
 
@@ -187,6 +205,38 @@
   // 音の仕組み（Web Audio）
   // =========================================================
   let ctx, master, dryBus, reverb, voiceBus, droneFilter, droneParts = [], running = false;
+  let upperBus, chordSet = null;   // いま鳴っている和音の音たち
+
+  function makeDronePart(ratio, level, n, dest) {
+    const g = ctx.createGain(); g.gain.value = level;
+    lfo(0.05 + n * 0.023, level * 0.45, g.gain);    // 音量がゆっくり揺れる
+    const a = ctx.createOscillator(); a.type = "sine";
+    const b = ctx.createOscillator(); b.type = "triangle"; b.detune.value = 5 + n * 2; // ほんの少しずらして、うなりを出す
+    a.frequency.value = b.frequency.value = keyFreq(keyIndex) * ratio;
+    a.connect(g); b.connect(g); g.connect(dest);
+    a.start(); b.start();
+    return { ratio, level, g, a, b };
+  }
+
+  // 和音を切りかえる：前の和音はゆっくり消え、新しい和音がゆっくり現れる
+  function buildChord(name, fade = 3) {
+    const t = ctx.currentTime;
+    if (chordSet) {
+      const old = chordSet;
+      old.bus.gain.cancelScheduledValues(t);
+      old.bus.gain.setTargetAtTime(0, t, fade / 2);
+      old.parts.forEach(pt => { pt.a.stop(t + fade * 4); pt.b.stop(t + fade * 4); });
+      droneParts = droneParts.filter(pt => !old.parts.includes(pt));
+    }
+    const bus = ctx.createGain(); bus.gain.value = 0;
+    bus.connect(upperBus);
+    const ups = CHORDS[name].up;
+    const each = 0.30 / Math.sqrt(ups.length);       // 音が増えても、全体の大きさはそろえる
+    const parts = ups.map((ratio, i) => makeDronePart(ratio, each * (ratio > 2 ? 0.7 : 1), i + 2, bus));
+    bus.gain.setTargetAtTime(1, t, fade / 2);
+    chordSet = { bus, parts };
+    droneParts = droneParts.concat(parts);
+  }
 
   function makeImpulse(seconds) {
     const rate = ctx.sampleRate, len = Math.floor(rate * seconds);
@@ -235,19 +285,12 @@
     droneFilter.connect(droneOut);
     droneOut.connect(dryBus); droneOut.connect(reverb);
 
-    // 下オクターブ・基音・5度・オクターブ
-    const parts = [[0.5, 0.20], [1, 0.30], [3/2, 0.16], [2, 0.11]];
-    const f0 = keyFreq(keyIndex);
-    droneParts = parts.map(([ratio, level], n) => {
-      const g = ctx.createGain(); g.gain.value = level;
-      lfo(0.05 + n * 0.023, level * 0.45, g.gain);    // 音量がゆっくり揺れる
-      const a = ctx.createOscillator(); a.type = "sine";
-      const b = ctx.createOscillator(); b.type = "triangle"; b.detune.value = 5 + n * 2; // ほんの少しずらして、うなりを出す
-      a.frequency.value = b.frequency.value = f0 * ratio;
-      a.connect(g); b.connect(g); g.connect(droneFilter);
-      a.start(); b.start();
-      return { ratio, level, g, a, b };
-    });
+    // 土台：下のオクターブと基音（いつも鳴っている）
+    droneParts = [[0.5, 0.20], [1, 0.30]].map(([ratio, level], n) => makeDronePart(ratio, level, n, droneFilter));
+    // 上に重ねる響き（和音）。傾きで全体の厚みを変えられるよう、まとめる
+    upperBus = ctx.createGain(); upperBus.gain.value = 1;
+    upperBus.connect(droneFilter);
+    buildChord(chordName, 0.01);
 
     master.gain.setTargetAtTime(0.8, ctx.currentTime, 1.5);   // ふわっと立ち上がる
     running = true;
@@ -401,9 +444,9 @@
     // 左右：低音の明るさ（左で暗く、右で明るく）
     glide(droneFilter.frequency, 560 * Math.pow(3.2, sg), 0.25);
     // 前後：5度とオクターブの量（手前で薄く、奥で厚く）、うなりの速さ
-    const fifth = droneParts[2], oct = droneParts[3];
-    if (fifth) glide(fifth.g.gain, fifth.level * (1 + 0.9 * sb), 0.3);
-    if (oct) { glide(oct.g.gain, oct.level * (1 + 1.2 * sb), 0.3); glide(oct.b.detune, 9 + 14 * sb, 0.3); }
+    glide(upperBus.gain, 1 + 0.9 * sb, 0.3);
+    const top = chordSet && chordSet.parts[chordSet.parts.length - 1];
+    if (top) glide(top.b.detune, 9 + 14 * sb, 0.3);
     tiltX = sg; tiltY = sb;
   }
 
@@ -609,6 +652,24 @@
   document.getElementById("clear").addEventListener("click", () => { drops.length = 0; });
   document.getElementById("inkbtn").addEventListener("click", () => { erasing = 30; });
   const muteBtn = document.getElementById("mute");
+  // 響きの選択。「移ろう」は、数分ごとにゆっくり別の響きへ移っていく
+  const chordSel = document.getElementById("chord");
+  CHORD_KEYS.forEach(k => { const o = document.createElement("option"); o.value = k; o.textContent = CHORDS[k].name; chordSel.appendChild(o); });
+  const drift = document.createElement("option"); drift.value = "drift"; drift.textContent = "移ろう（おまかせ）"; chordSel.appendChild(drift);
+  let driftTimer = null;
+  function driftNext() {
+    const others = CHORD_KEYS.filter(k => k !== chordName);
+    chordName = others[Math.floor(Math.random() * others.length)];
+    if (ctx) buildChord(chordName, 8);                // おまかせのときは、とくにゆっくり移る
+    driftTimer = setTimeout(driftNext, (90 + Math.random() * 90) * 1000);
+  }
+  chordSel.addEventListener("change", () => {
+    clearTimeout(driftTimer); driftTimer = null;
+    if (chordSel.value === "drift") { driftNext(); return; }
+    chordName = chordSel.value;
+    if (ctx) buildChord(chordName, 3);
+  });
+
   // ぜんぶ止める：音を止め、傾きを切り、滴と墨を消し、低音を元に戻す
   function panic() {
     if (!ctx) return;
@@ -622,6 +683,7 @@
     rk.clearRect(0, 0, trace.width, trace.height); dryLevel = 0; lastInk = 0; erasing = 0;
     glide(droneFilter.frequency, 520, 0.1);
     droneParts.forEach(pt => { glide(pt.g.gain, pt.level, 0.1); });
+    glide(upperBus.gain, 1, 0.1);
     master.gain.cancelScheduledValues(t);
     master.gain.setTargetAtTime(0, t, 0.05);
     running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on");
