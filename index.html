@@ -333,8 +333,12 @@
     master = ctx.createGain(); master.gain.value = 0;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -18; comp.ratio.value = 3;
-    master.connect(comp).connect(ctx.destination);
-    outNode = comp;                                            // 録音はここから取る
+    // いちばん最後にリミッター：重低音やリズムが重なっても、音が割れないように上限で止める
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -4; limiter.knee.value = 0; limiter.ratio.value = 20;
+    limiter.attack.value = 0.002; limiter.release.value = 0.2;
+    master.connect(comp).connect(limiter).connect(ctx.destination);
+    outNode = limiter;                                         // 録音はここから取る
 
     reverb = ctx.createConvolver(); reverb.buffer = makeImpulse(7);
     const wet = ctx.createGain(); wet.gain.value = 0.6;
@@ -780,14 +784,27 @@
     drawSteps();
   }
 
-  let beatBus = null, beatDry = null, beatSend = null;
+  let beatBus = null, beatDry = null, beatSend = null, kickBus = null, kickSend = null, kickShape = null;
   let beatOn = false, beatStep = 0, beatNext = 0, beatTimer = null, tempo = 66, beatMist = 0.7;
   function setupBeat() {
     if (beatBus) return;
     beatBus = ctx.createGain(); beatBus.gain.value = 0.9;
     beatDry = ctx.createGain(); beatSend = ctx.createGain();
+    // リバーブに送る前に低い音を切る（低音がリバーブに入ると、霧がにごって、芯もぼやける）
+    const sendHp = ctx.createBiquadFilter(); sendHp.type = "highpass"; sendHp.frequency.value = 240;
     beatBus.connect(beatDry).connect(dryBus);
-    beatBus.connect(beatSend).connect(reverb);
+    beatBus.connect(beatSend).connect(sendHp).connect(reverb);
+
+    // 低い太鼓は別の道：重低音は霧に溶かさず、じかに鳴らす。頭の「ドッ」だけ霧へ送る
+    kickShape = ctx.createWaveShaper();                       // 少しだけ歪ませて倍音を足す（スマホの小さなスピーカーでも低音を感じられる）
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; curve[i] = Math.tanh(2.2 * x) / Math.tanh(2.2); }
+    kickShape.curve = curve;
+    kickBus = ctx.createGain(); kickBus.gain.value = 0.85;
+    kickShape.connect(kickBus).connect(master);
+    const kickHp = ctx.createBiquadFilter(); kickHp.type = "highpass"; kickHp.frequency.value = 300;
+    kickSend = ctx.createGain(); kickSend.gain.value = 0.5;
+    kickShape.connect(kickHp).connect(kickSend).connect(reverb);
     setMist(beatMist);
   }
   // 霧：上げるほど、じかの音が減ってリバーブが増える（遠くなる）
@@ -796,17 +813,29 @@
     if (!beatDry) return;
     glide(beatDry.gain, 0.9 * (1 - v * 0.85), 0.1);
     glide(beatSend.gain, 0.25 + v * 1.4, 0.1);
+    glide(kickSend.gain, 0.15 + v * 0.9, 0.1);           // 太鼓の芯はそのまま、まわりの霧だけ増える
   }
 
+  // 低い太鼓：ドラムンベースのサブベースのように、どすんと落ちて、地を這って長く残る。
+  // 落ちきった先の高さは、キーの主音（41〜62Hzのあいだ）に合わせてあるので、ドローンとぶつからない
   function hitKick(t, vel) {
+    let f = keyFreq(keyIndex); while (f > 62) f /= 2; while (f < 41) f *= 2;
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = "sine";
-    o.frequency.setValueAtTime(118, t);
-    o.frequency.exponentialRampToValueAtTime(46, t + 0.11);
+    o.frequency.setValueAtTime(f * 4.2, t);
+    o.frequency.exponentialRampToValueAtTime(f * 1.5, t + 0.03);
+    o.frequency.exponentialRampToValueAtTime(f, t + 0.16);
+    o.frequency.setTargetAtTime(f * 0.97, t + 0.4, 0.8);      // 尾で、ほんの少しだけ沈む
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.95 * vel, t + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.95);
-    o.connect(g).connect(beatBus); o.start(t); o.stop(t + 1);
+    g.gain.exponentialRampToValueAtTime(1.0 * vel, t + 0.005);
+    g.gain.setTargetAtTime(0.55 * vel, t + 0.06, 0.12);       // 頭のあと、少し落ちてから
+    g.gain.setTargetAtTime(0.0001, t + 0.35, 0.55);           // ゆっくり這うように消える
+    o.connect(g).connect(kickShape); o.start(t); o.stop(t + 3.2);
+    // 頭の「ドッ」：短いクリック（これだけが霧の中で響く）
+    const c = ctx.createOscillator(), cg = ctx.createGain();
+    c.type = "triangle"; c.frequency.setValueAtTime(f * 16, t); c.frequency.exponentialRampToValueAtTime(f * 3, t + 0.02);
+    cg.gain.setValueAtTime(0.35 * vel, t); cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+    c.connect(cg).connect(kickShape); c.start(t); c.stop(t + 0.05);
   }
   function hitRim(t, vel) {
     const g = ctx.createGain(), bp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter();
