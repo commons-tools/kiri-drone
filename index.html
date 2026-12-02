@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#ece8e1">
+<title>霧のドローン — bourdon de brume</title>
+<style>
+  :root {
+    --paper: #ece8e1;
+    --ink: #2a2a2e;
+    --ink-soft: rgba(42, 42, 46, 0.55);
+    --line: rgba(42, 42, 46, 0.18);
+    --font: "Hiragino Sans", "ヒラギノ角ゴシック", "Noto Sans JP", sans-serif;
+    --mincho: "Hiragino Mincho ProN", "ヒラギノ明朝 ProN", "Noto Serif JP", serif;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--paper); color: var(--ink);
+    font-family: var(--font);
+    -webkit-user-select: none; user-select: none;
+    overscroll-behavior: none;
+  }
+  canvas {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    touch-action: none; display: block;
+  }
+
+  /* ===== 下の操作バー ===== */
+  /* 操作バーは画面の上に置く（iPhoneでは下側がアプリやブラウザの操作部分と重なりやすいため） */
+  .bar {
+    position: fixed; left: 0; right: 0; top: 0; z-index: 5;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 18px;
+    display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; justify-content: center;
+    font-size: 13px; letter-spacing: 0.04em;
+    background: linear-gradient(to bottom, rgba(236,232,225,0.95) 60%, rgba(236,232,225,0));
+    pointer-events: none;
+  }
+  .bar button, .bar select { min-height: 36px; touch-action: manipulation; }
+  .bar > * { pointer-events: auto; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .seg button {
+    font: inherit; color: var(--ink-soft); background: transparent;
+    border: 0; padding: 7px 14px; cursor: pointer;
+  }
+  .seg button.on { color: var(--paper); background: var(--ink); }
+  label.sel { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); }
+  select, .btn {
+    font: inherit; color: var(--ink); background: transparent;
+    border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px;
+    -webkit-appearance: none; appearance: none;
+  }
+  .btn { cursor: pointer; }
+  .btn.on { background: var(--ink); color: var(--paper); }
+
+  .keyname {
+    position: fixed; bottom: calc(14px + env(safe-area-inset-bottom)); left: 18px;
+    font-family: var(--mincho); font-size: 13px; letter-spacing: 0.15em; color: var(--ink-soft);
+    pointer-events: none;
+  }
+
+  /* ===== はじめの画面 ===== */
+  .start {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 22px;
+    background: rgba(236,232,225,0.86); z-index: 10; text-align: center; padding: 24px;
+  }
+  .start h1 {
+    font-family: var(--mincho); font-weight: 600; font-size: 26px;
+    letter-spacing: 0.3em; margin: 0;
+  }
+  .start .sub {
+    font-family: "Cormorant Garamond", "Times New Roman", var(--mincho);
+    font-style: italic; font-size: 15px; letter-spacing: 0.12em; margin-top: -12px;
+  }
+  .start p { font-size: 13px; line-height: 2; color: var(--ink-soft); margin: 0; }
+  .start button {
+    font-family: var(--mincho); font-size: 16px; letter-spacing: 0.3em;
+    color: var(--paper); background: var(--ink); border: 0; border-radius: 999px;
+    padding: 14px 40px; cursor: pointer;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div class="keyname" id="keyname"></div>
+
+<div class="start" id="start">
+  <h1>霧のドローン</h1>
+  <p class="sub">bourdon de brume</p>
+  <p>なぞると、墨がにじんで音が鳴ります。<br>
+     横は音の高さ、縦は音の明るさ。<br>
+     「置く」にすると、おりんのような滴が、波紋とともに鳴ります。</p>
+  <button id="go">はじめる</button>
+</div>
+
+<div class="bar hidden" id="bar">
+  <div class="seg" id="mode">
+    <button data-m="draw" class="on">なぞる</button>
+    <button data-m="drop">置く</button>
+  </div>
+  <label class="sel">キー
+    <select id="key"></select>
+  </label>
+  <label class="sel">音階
+    <select id="scale">
+      <option value="penta">ペンタトニック</option>
+      <option value="miyako">都節</option>
+      <option value="lydian">リディアン</option>
+      <option value="dorian">ドリアン</option>
+      <option value="ryukyu">琉球音階</option>
+      <option value="ritsu">律音階</option>
+      <option value="free">なし（テルミン）</option>
+    </select>
+  </label>
+  <button class="btn hidden" id="tilt">傾きで揺らす</button>
+  <button class="btn" id="inkbtn">墨を消す</button>
+  <button class="btn" id="clear">滴を消す</button>
+  <button class="btn" id="mute">止める</button>
+</div>
+
+<script>
+(() => {
+  // =========================================================
+  // 音の決まりごと
+  // =========================================================
+  const KEYS = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+  const KEY_JA = ["ハ","嬰ハ","ニ","嬰ニ","ホ","ヘ","嬰ヘ","ト","嬰ト","イ","嬰イ","ロ"];
+  // 純正律の比（基音に対する割合）
+  const SCALES = {
+    penta:  [1, 9/8, 5/4, 3/2, 5/3],                 // ペンタトニック
+    miyako: [1, 16/15, 4/3, 3/2, 8/5],               // 都節（日本の陰の音階）
+    lydian: [1, 9/8, 5/4, 45/32, 3/2, 5/3, 15/8],    // リディアン
+    dorian: [1, 9/8, 6/5, 4/3, 3/2, 5/3, 16/9],      // ドリアン
+    ryukyu: [1, 5/4, 4/3, 3/2, 15/8],                // 琉球音階
+    ritsu:  [1, 9/8, 4/3, 3/2, 5/3],                 // 律音階（雅楽）
+    free:   null,                                    // 音階なし（テルミンのように連続）
+  };
+  // 低いオクターブの基音（C2 ≒ 65.4Hz）
+  const keyFreq = i => 65.406 * Math.pow(2, i / 12);
+
+  let keyIndex = Math.floor(Math.random() * 12);   // 起動ごとに変わる
+  let scaleName = "penta";
+  let mode = "draw";
+
+  // =========================================================
+  // 音の仕組み（Web Audio）
+  // =========================================================
+  let ctx, master, dryBus, reverb, voiceBus, droneFilter, droneParts = [], running = false;
+
+  function makeImpulse(seconds) {
+    const rate = ctx.sampleRate, len = Math.floor(rate * seconds);
+    const buf = ctx.createBuffer(2, len, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+      }
+    }
+    return buf;
+  }
+
+  function lfo(freq, depth, target) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = freq; g.gain.value = depth;
+    o.connect(g).connect(target); o.start();
+    return o;
+  }
+
+  function setupAudio() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    // iPhoneのマナーモードでも鳴るように（対応しているSafariのみ）
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+
+    master = ctx.createGain(); master.gain.value = 0;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.ratio.value = 3;
+    master.connect(comp).connect(ctx.destination);
+
+    reverb = ctx.createConvolver(); reverb.buffer = makeImpulse(7);
+    const wet = ctx.createGain(); wet.gain.value = 0.6;
+    dryBus = ctx.createGain(); dryBus.gain.value = 0.55;
+    reverb.connect(wet).connect(master);
+    dryBus.connect(master);
+
+    voiceBus = ctx.createGain(); voiceBus.gain.value = 1;
+    voiceBus.connect(dryBus); voiceBus.connect(reverb);
+
+    // ---- 通奏低音（ずっと鳴っている層） ----
+    droneFilter = ctx.createBiquadFilter();
+    droneFilter.type = "lowpass"; droneFilter.frequency.value = 520; droneFilter.Q.value = 0.8;
+    lfo(0.031, 260, droneFilter.frequency);           // 音色がゆっくり明るく・暗く
+    const droneOut = ctx.createGain(); droneOut.gain.value = 0.9;
+    droneFilter.connect(droneOut);
+    droneOut.connect(dryBus); droneOut.connect(reverb);
+
+    // 下オクターブ・基音・5度・オクターブ
+    const parts = [[0.5, 0.20], [1, 0.30], [3/2, 0.16], [2, 0.11]];
+    const f0 = keyFreq(keyIndex);
+    droneParts = parts.map(([ratio, level], n) => {
+      const g = ctx.createGain(); g.gain.value = level;
+      lfo(0.05 + n * 0.023, level * 0.45, g.gain);    // 音量がゆっくり揺れる
+      const a = ctx.createOscillator(); a.type = "sine";
+      const b = ctx.createOscillator(); b.type = "triangle"; b.detune.value = 5 + n * 2; // ほんの少しずらして、うなりを出す
+      a.frequency.value = b.frequency.value = f0 * ratio;
+      a.connect(g); b.connect(g); g.connect(droneFilter);
+      a.start(); b.start();
+      return { ratio, level, g, a, b };
+    });
+
+    master.gain.setTargetAtTime(0.8, ctx.currentTime, 1.5);   // ふわっと立ち上がる
+    running = true;
+  }
+
+  function setKey(i) {
+    keyIndex = i;
+    document.getElementById("keyname").textContent = KEYS[i] + "　" + KEY_JA[i] + "調";
+    document.getElementById("key").value = String(i);
+    if (!ctx) return;
+    const f0 = keyFreq(i), t = ctx.currentTime;
+    droneParts.forEach(p => {
+      p.a.frequency.setTargetAtTime(f0 * p.ratio, t, 1.2);
+      p.b.frequency.setTargetAtTime(f0 * p.ratio, t, 1.2);
+    });
+    drops.forEach(d => { d.freq = noteAt(d.x); });
+  }
+
+  // 画面の横位置 → 音階の中の音
+  function scaleNotes() {
+    const f0 = keyFreq(keyIndex), r = SCALES[scaleName], out = [];
+    for (let oct = 1; oct <= 3; oct++) r.forEach(x => out.push(f0 * Math.pow(2, oct) * x));
+    out.push(f0 * 16);
+    return out;
+  }
+  function noteAt(xNorm) {
+    if (scaleName === "free") {
+      // 音階に合わせず、なめらかにつながる（テルミンのように）
+      return keyFreq(keyIndex) * 2 * Math.pow(2, Math.max(0, Math.min(1, xNorm)) * 3);
+    }
+    const notes = scaleNotes();
+    const i = Math.min(notes.length - 1, Math.max(0, Math.round(xNorm * (notes.length - 1))));
+    return notes[i];
+  }
+  // 画面の縦位置 → 音の明るさ（上ほど明るい）
+  const brightAt = yNorm => 300 * Math.pow(14, 1 - yNorm);
+
+  // ---- なぞるときの声 ----
+  const voices = new Map();
+  function voiceOn(id, x, y, pressure) {
+    const t = ctx.currentTime;
+    const f = ctx.createBiquadFilter(); f.type = "lowpass"; f.Q.value = 1.2;
+    f.frequency.value = brightAt(y);
+    const g = ctx.createGain(); g.gain.value = 0;
+    const a = ctx.createOscillator(); a.type = "triangle";
+    const b = ctx.createOscillator(); b.type = "sine"; b.detune.value = 7;
+    const freq = noteAt(x);
+    a.frequency.value = freq; b.frequency.value = freq * 2;
+    const bg = ctx.createGain(); bg.gain.value = 0.35;
+    a.connect(f); b.connect(bg).connect(f); f.connect(g).connect(voiceBus);
+    a.start(); b.start();
+    let vib = null;
+    if (scaleName === "free") {
+      // テルミンらしい、ゆれ（ビブラート）
+      vib = ctx.createOscillator(); vib.frequency.value = 5.2;
+      const vg = ctx.createGain(); vg.gain.value = 9;
+      vib.connect(vg); vg.connect(a.detune); vg.connect(b.detune); vib.start();
+    }
+    g.gain.setTargetAtTime(0.12 + 0.18 * pressure, t, 0.25);
+    voices.set(id, { a, b, f, g, vib });
+  }
+  function voiceMove(id, x, y, pressure) {
+    const v = voices.get(id); if (!v) return;
+    const t = ctx.currentTime, freq = noteAt(x);
+    v.a.frequency.setTargetAtTime(freq, t, 0.09);
+    v.b.frequency.setTargetAtTime(freq * 2, t, 0.09);
+    v.f.frequency.setTargetAtTime(brightAt(y), t, 0.15);
+    v.g.gain.setTargetAtTime(0.12 + 0.18 * pressure, t, 0.2);
+  }
+  function voiceOff(id) {
+    const v = voices.get(id); if (!v) return;
+    const t = ctx.currentTime;
+    v.g.gain.cancelScheduledValues(t);
+    v.g.gain.setTargetAtTime(0, t, 1.1);
+    v.a.stop(t + 7); v.b.stop(t + 7);
+    if (v.vib) v.vib.stop(t + 7);
+    voices.delete(id);
+  }
+
+  const drops = [];
+
+  // ---- 置いた滴の音：シンギングボウル（おりん）のような響き ----
+  // ボウルの倍音は整数倍ではなく、ずれている。それぞれの倍音を、ほんの少し違う
+  // 2つの音で鳴らして、ゆっくり「わんわん」とうならせる。
+  const BOWL = [
+    // [倍音の比, 音量, 残る長さ(秒), うなりの速さ(Hz)]
+    [1.00, 1.00, 11, 0.55],
+    [2.76, 0.55,  8, 0.90],
+    [5.40, 0.28,  5, 1.40],
+    [8.93, 0.13,  3, 2.10],
+    [13.34, 0.06, 1.8, 2.80],
+  ];
+  function ring(freq, x, y) {
+    const t = ctx.currentTime;
+    // 高すぎるとキンキンするので、ボウルの基音は1オクターブ下げる
+    const f0 = freq / 2;
+    const out = ctx.createGain(); out.gain.value = 0.11;
+    const f = ctx.createBiquadFilter(); f.type = "lowpass";
+    f.frequency.value = Math.min(9000, brightAt(y) * 3); f.Q.value = 0.5;
+    out.connect(f).connect(voiceBus);
+    let longest = 0;
+    BOWL.forEach(([ratio, amp, decay, beat]) => {
+      const hz = f0 * ratio;
+      if (hz > 12000) return;
+      const g = ctx.createGain(); g.gain.value = 0;
+      // 打った瞬間はやわらかく立ち上がり、長く響いて消える
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(amp, t + 0.012);
+      g.gain.setTargetAtTime(0, t + 0.012, decay / 4);
+      [-beat / 2, beat / 2].forEach(d => {
+        const o = ctx.createOscillator(); o.type = "sine";
+        o.frequency.value = hz + d;
+        o.connect(g); o.start(t); o.stop(t + decay + 0.5);
+      });
+      g.connect(out);
+      longest = Math.max(longest, decay);
+    });
+  }
+  function addDrop(x, y) {
+    if (drops.length >= 9) drops.shift();
+    const d = { x, y, freq: noteAt(x), period: 7 + Math.random() * 9, next: 0, born: performance.now(), rings: [] };
+    drops.push(d);
+  }
+  function hitDrop(x, y) {
+    const W = canvas.width, H = canvas.height;
+    return drops.findIndex(d => Math.hypot((d.x - x) * W, (d.y - y) * H) < 28 * dpr);
+  }
+
+  // ---- 傾き（スマホ） ----
+  let tiltOn = false;
+  // 「傾き」を押したときの持ち方を基準にして、そこからどれだけ傾けたかで変える
+  let tiltBase = null, sg = 0, sb = 0;
+  function onTilt(e) {
+    if (!ctx || !tiltOn || e.gamma == null || e.beta == null) return;
+    if (!tiltBase) tiltBase = { g: e.gamma, b: e.beta };
+    const clamp = v => Math.max(-1, Math.min(1, v));
+    const gx = clamp((e.gamma - tiltBase.g) / 35);   // 左右（-1〜1）
+    const by = clamp((e.beta - tiltBase.b) / 35);    // 前後（-1〜1）
+    sg += (gx - sg) * 0.25; sb += (by - sb) * 0.25;  // なめらかにする
+    const t = ctx.currentTime;
+    // 左右：低音の明るさ（左で暗く、右で明るく）
+    droneFilter.frequency.setTargetAtTime(560 * Math.pow(3.2, sg), t, 0.25);
+    // 前後：5度とオクターブの量（手前で薄く、奥で厚く）、うなりの速さ
+    const fifth = droneParts[2], oct = droneParts[3];
+    if (fifth) fifth.g.gain.setTargetAtTime(fifth.level * (1 + 0.9 * sb), t, 0.3);
+    if (oct) { oct.g.gain.setTargetAtTime(oct.level * (1 + 1.2 * sb), t, 0.3); oct.b.detune.setTargetAtTime(9 + 14 * sb, t, 0.3); }
+    tiltX = sg; tiltY = sb;
+  }
+
+  // =========================================================
+  // 見た目（霧と墨）
+  // =========================================================
+  const canvas = document.getElementById("c");
+  const g2 = canvas.getContext("2d");
+  let dpr = 1, tiltX = 0, tiltY = 0;
+  // 墨の層
+  //  wet（濡れた墨）：なぞったばかりの跡。少しのあいだ、にじんでふわりと漂う
+  //  fading（乾いていく墨）：にじみ終わった跡。じわじわ薄くなる
+  //  trace（うっすら残る跡）：薄くなりきった跡。「墨を消す」を押すまで残る
+  // 処理を軽くするため、墨の層は画面の半分の解像度で持つ
+  const INK_SCALE = 0.5;
+  const mk = () => { const c = document.createElement("canvas"); return [c, c.getContext("2d")]; };
+  const [wet, wk] = mk(), [dry, dk] = mk(), [trace, rk] = mk(), [tmp, tk] = mk(), [cp, ck] = mk();
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
+    wet.width = dry.width = trace.width = cp.width = Math.round(canvas.width * INK_SCALE);
+    wet.height = dry.height = trace.height = cp.height = Math.round(canvas.height * INK_SCALE);
+    tmp.width = Math.round(wet.width / 2); tmp.height = Math.round(wet.height / 2);
+  }
+  addEventListener("resize", resize); resize();
+
+  let lastInk = 0;
+  function inkSegment(q, p, w) {
+    lastInk = performance.now();
+    const W = wet.width, H = wet.height, k = dpr * INK_SCALE;
+    wk.lineCap = "round"; wk.lineJoin = "round";
+    wk.strokeStyle = "rgb(46,46,50)";
+    wk.shadowColor = "rgba(46,46,50,0.5)"; wk.shadowBlur = w * 1.2 * k;
+    wk.lineWidth = w * 0.5 * k;
+    wk.beginPath(); wk.moveTo(q.x * W, q.y * H); wk.lineTo(p.x * W, p.y * H); wk.stroke();
+    wk.shadowBlur = 0;
+  }
+
+  // ---- にじみの調整用の数値 ----
+  const WET_TIME = 1800; // なぞり終えてから、にじみ続ける時間（ミリ秒）
+  const RISE  = 0.35;    // にじむたびに上へ漂う量（px）
+  const EVERY = 4;       // 何コマごとに、にじませるか
+  const TRACE = 0.18;    // 最後にうっすら残る濃さ（0〜1）
+  const FADE_STEP = 0.045; // 薄くなる一歩の大きさ（大きいほど早く薄くなる）
+  const FADE_EVERY = 10;   // 何コマごとに一歩薄くするか
+  let dryLevel = 0;        // 乾いていく墨の、いまの濃さの目安
+  const BLEED_KEEP = 0.9;  // もとの墨を残す濃さ
+  const BLEED_MIX  = 0.18; // 重ねる、ぼかした墨の濃さ（大きいほど、にじむ）
+  let frame = 0, fadeFrame = 0, erasing = 0;
+  function updateInk() {
+    // 「墨を消す」：ふわりと薄くしてから消す
+    if (erasing > 0) {
+      for (const k of [dk, wk, rk]) {
+        k.globalCompositeOperation = "destination-out";
+        k.fillStyle = "rgba(0,0,0,0.09)";
+        k.fillRect(0, 0, dry.width, dry.height);
+        k.globalCompositeOperation = "source-over";
+      }
+      if (--erasing === 0) {
+        dk.clearRect(0, 0, dry.width, dry.height); wk.clearRect(0, 0, wet.width, wet.height);
+        rk.clearRect(0, 0, trace.width, trace.height); dryLevel = 0; lastInk = 0;
+      }
+      return;
+    }
+    // 乾いていく墨を、じわじわ薄くする。うっすらになったら「残る跡」へ移す
+    if (dryLevel > 0 && ++fadeFrame % FADE_EVERY === 0) {
+      dk.globalCompositeOperation = "destination-out";
+      dk.fillStyle = "rgba(0,0,0," + FADE_STEP + ")";
+      dk.fillRect(0, 0, dry.width, dry.height);
+      dk.globalCompositeOperation = "source-over";
+      dryLevel *= (1 - FADE_STEP);
+      if (dryLevel <= TRACE) {
+        rk.drawImage(dry, 0, 0);
+        dk.clearRect(0, 0, dry.width, dry.height);
+        dryLevel = 0;
+      }
+    }
+    if (!lastInk) return;
+    const quiet = performance.now() - lastInk;
+    if (quiet > WET_TIME && live.size === 0) {
+      // にじみ終わったら、乾いていく墨へ移す
+      dk.drawImage(wet, 0, 0);
+      wk.clearRect(0, 0, wet.width, wet.height);
+      lastInk = 0; dryLevel = 1;
+      return;
+    }
+    // もとの墨に、ぼかした墨を少しだけ重ねて、にじみと、上へ漂う感じを出す（どのブラウザでも動く方法）
+    if (++frame % EVERY === 0) {
+      ck.clearRect(0, 0, cp.width, cp.height); ck.drawImage(wet, 0, 0);
+      tk.clearRect(0, 0, tmp.width, tmp.height); tk.drawImage(wet, 0, 0, tmp.width, tmp.height);
+      const up = RISE * dpr * INK_SCALE;
+      wk.clearRect(0, 0, wet.width, wet.height);
+      wk.globalAlpha = BLEED_KEEP; wk.drawImage(cp, 0, -up * 0.3);
+      wk.globalAlpha = BLEED_MIX;  wk.drawImage(tmp, -0.5, -up, wet.width + 1, wet.height + 0.6);
+      wk.globalAlpha = 1;
+    }
+  }
+
+  const mist = Array.from({ length: 7 }, (_, i) => ({
+    x: Math.random(), y: Math.random(), r: 0.25 + Math.random() * 0.35,
+    sx: (Math.random() - 0.5) * 0.00004, sy: (Math.random() - 0.5) * 0.00003, a: 0.05 + Math.random() * 0.05
+  }));
+
+  function draw(now) {
+    const W = canvas.width, H = canvas.height;
+    g2.fillStyle = "#ece8e1"; g2.fillRect(0, 0, W, H);
+
+    // 霧：ゆっくり漂う灰色のかたまり
+    mist.forEach(m => {
+      m.x += m.sx * 16 + tiltX * 0.0016; m.y += m.sy * 16 + tiltY * 0.0012;
+      if (m.x < -0.3) m.x = 1.3; if (m.x > 1.3) m.x = -0.3;
+      if (m.y < -0.3) m.y = 1.3; if (m.y > 1.3) m.y = -0.3;
+      const gr = g2.createRadialGradient(m.x * W, m.y * H, 0, m.x * W, m.y * H, m.r * Math.max(W, H));
+      gr.addColorStop(0, `rgba(150,148,152,${m.a})`);
+      gr.addColorStop(1, "rgba(150,148,152,0)");
+      g2.fillStyle = gr; g2.fillRect(0, 0, W, H);
+    });
+
+    // なぞった跡：墨がにじんで、ゆっくり消える
+    updateInk();
+    g2.drawImage(trace, 0, 0, W, H);
+    g2.drawImage(dry, 0, 0, W, H);
+    g2.drawImage(wet, 0, 0, W, H);
+
+    // 置いた滴：時間がきたら鳴って、波紋がひろがる
+    const tSec = now / 1000;
+    drops.forEach(d => {
+      if (running && tSec >= d.next) {
+        ring(d.freq, d.x, d.y);
+        d.rings.push(tSec);
+        d.next = tSec + d.period;
+      }
+      d.rings = d.rings.filter(r0 => tSec - r0 < 6);
+      d.rings.forEach(r0 => {
+        const k = (tSec - r0) / 6;
+        g2.strokeStyle = `rgba(42,42,46,${0.35 * (1 - k)})`;
+        g2.lineWidth = 1.2 * dpr;
+        g2.beginPath(); g2.arc(d.x * W, d.y * H, (8 + k * 120) * dpr, 0, Math.PI * 2); g2.stroke();
+      });
+      const breathe = 1 + 0.08 * Math.sin(tSec * 1.3 + d.x * 9);
+      g2.fillStyle = "rgba(42,42,46,0.82)";
+      g2.beginPath(); g2.arc(d.x * W, d.y * H, 6 * breathe * dpr, 0, Math.PI * 2); g2.fill();
+    });
+
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+
+  // =========================================================
+  // 操作
+  // =========================================================
+  const live = new Map();   // pointerId → 直前の位置
+  function pos(e) { return { x: e.clientX / innerWidth, y: e.clientY / innerHeight }; }
+  function press(e) { return e.pointerType === "pen" ? Math.max(0.1, e.pressure || 0.5) : 0.6; }
+  function width(e) { return e.pointerType === "pen" ? 4 + 18 * (e.pressure || 0.5) : 12; }
+
+  canvas.addEventListener("pointerdown", e => {
+    if (!running) return;
+    e.preventDefault();
+    const { x, y } = pos(e);
+    if (mode === "drop") {
+      const i = hitDrop(x, y);
+      if (i >= 0) drops.splice(i, 1); else addDrop(x, y);
+      return;
+    }
+    canvas.setPointerCapture(e.pointerId);
+    const pt = { x, y };
+    live.set(e.pointerId, pt);
+    inkSegment(pt, pt, width(e));
+    voiceOn(e.pointerId, x, y, press(e));
+  });
+  canvas.addEventListener("pointermove", e => {
+    const last = live.get(e.pointerId); if (!last) return;
+    const p = pos(e);
+    inkSegment(last, p, width(e));
+    live.set(e.pointerId, p);
+    voiceMove(e.pointerId, p.x, p.y, press(e));
+  });
+  const end = e => {
+    if (!live.has(e.pointerId)) return;
+    live.delete(e.pointerId);
+    voiceOff(e.pointerId);
+  };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  document.addEventListener("gesturestart", e => e.preventDefault());
+
+  // キーの選択肢
+  const keySel = document.getElementById("key");
+  KEYS.forEach((k, i) => { const o = document.createElement("option"); o.value = i; o.textContent = k; keySel.appendChild(o); });
+  const rnd = document.createElement("option"); rnd.value = "r"; rnd.textContent = "おまかせ"; keySel.appendChild(rnd);
+  keySel.addEventListener("change", () => {
+    setKey(keySel.value === "r" ? Math.floor(Math.random() * 12) : Number(keySel.value));
+  });
+  document.getElementById("scale").addEventListener("change", e => {
+    scaleName = e.target.value;
+    drops.forEach(d => { d.freq = noteAt(d.x); });
+  });
+  document.querySelectorAll("#mode button").forEach(b => b.addEventListener("click", () => {
+    mode = b.dataset.m;
+    document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x === b));
+  }));
+  document.getElementById("clear").addEventListener("click", () => { drops.length = 0; });
+  document.getElementById("inkbtn").addEventListener("click", () => { erasing = 30; });
+  const muteBtn = document.getElementById("mute");
+  muteBtn.addEventListener("click", () => {
+    if (!ctx) return;
+    if (running) { master.gain.setTargetAtTime(0, ctx.currentTime, 0.8); running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on"); }
+    else { ctx.resume(); master.gain.setTargetAtTime(0.8, ctx.currentTime, 1.2); running = true; muteBtn.textContent = "止める"; muteBtn.classList.remove("on"); }
+  });
+
+  // 傾き：使える端末だけボタンを出す
+  const tiltBtn = document.getElementById("tilt");
+  if ("DeviceOrientationEvent" in window && ("ontouchstart" in window)) tiltBtn.classList.remove("hidden");
+  tiltBtn.addEventListener("click", async () => {
+    if (tiltOn) { tiltOn = false; tiltBtn.classList.remove("on"); tiltBtn.textContent = "傾きで揺らす"; return; }
+    try {
+      if (typeof DeviceOrientationEvent.requestPermission === "function") {
+        const r = await DeviceOrientationEvent.requestPermission();
+        if (r !== "granted") return;
+      }
+      tiltBase = null; sg = sb = 0;
+      addEventListener("deviceorientation", onTilt);
+      tiltOn = true; tiltBtn.classList.add("on"); tiltBtn.textContent = "傾き：オン";
+    } catch (e) { tiltBtn.textContent = "傾きは使えません"; }
+  });
+
+  // はじめる（音を出すには、最初のタップが必要）
+  setKey(keyIndex);
+  document.getElementById("go").addEventListener("click", () => {
+    setupAudio(); ctx.resume();
+    document.getElementById("start").classList.add("hidden");
+    document.getElementById("bar").classList.remove("hidden");
+  });
+})();
+</script>
+</body>
+</html>
