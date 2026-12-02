@@ -58,7 +58,7 @@
     select { padding: 6px 8px; }
     label.sel .lbl { display: none; }        /* 「キー」「音階」の文字は省く（中身で分かるので） */
     #key { width: 4.6em; }
-    #scale { max-width: 8.5em; }
+    #scale { max-width: 9.6em; }
     .keyname { display: none; }              /* キー名は上の選択欄に出ているので隠す */
   }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
@@ -103,6 +103,16 @@
     padding: 14px 40px; cursor: pointer;
   }
   .hidden { display: none !important; }
+
+  /* ぜんぶ止める（パニックボタン）：いつでも押せるよう、操作バーとは別に、いちばん上に置く */
+  .panic {
+    position: fixed; z-index: 20;
+    right: 12px; bottom: calc(76px + env(safe-area-inset-bottom));
+    font: 12px/1 var(--font); letter-spacing: 0.04em;
+    color: var(--paper); background: rgba(42,42,46,0.82);
+    border: 0; border-radius: 999px; padding: 12px 14px; min-height: 40px;
+    touch-action: manipulation; cursor: pointer;
+  }
 </style>
 </head>
 <body>
@@ -139,6 +149,8 @@
     </select>
   </label>
 </div>
+
+<button class="panic hidden" id="panic" aria-label="ぜんぶ止める">ぜんぶ止める</button>
 
 <div class="bar bottom hidden" id="bar2">
   <button class="btn hidden" id="tilt">傾き</button>
@@ -299,11 +311,11 @@
   }
   function voiceMove(id, x, y, pressure) {
     const v = voices.get(id); if (!v) return;
-    const t = ctx.currentTime, freq = noteAt(x);
-    v.a.frequency.setTargetAtTime(freq, t, 0.09);
-    v.b.frequency.setTargetAtTime(freq * 2, t, 0.09);
-    v.f.frequency.setTargetAtTime(brightAt(y), t, 0.15);
-    v.g.gain.setTargetAtTime(0.12 + 0.18 * pressure, t, 0.2);
+    const freq = noteAt(x);
+    glide(v.a.frequency, freq, 0.09);
+    glide(v.b.frequency, freq * 2, 0.09);
+    glide(v.f.frequency, brightAt(y), 0.15);
+    glide(v.g.gain, 0.12 + 0.18 * pressure, 0.2);
   }
   function voiceOff(id) {
     const v = voices.get(id); if (!v) return;
@@ -368,20 +380,30 @@
   let tiltOn = false;
   // 「傾き」を押したときの持ち方を基準にして、そこからどれだけ傾けたかで変える
   let tiltBase = null, sg = 0, sb = 0;
+  // 予定を積み重ねずに、なめらかに値を変える（積み重なると重くなり、画面が固まる）
+  function glide(param, value, tc) {
+    const t = ctx.currentTime;
+    param.cancelScheduledValues(t);
+    param.setTargetAtTime(value, t, tc);
+  }
+  let lastTiltApply = 0;
   function onTilt(e) {
     if (!ctx || !tiltOn || e.gamma == null || e.beta == null) return;
+    // 傾きの知らせは1秒に何十回も来るので、音に反映するのは1秒に10回まで
+    const nowMs = performance.now();
+    if (nowMs - lastTiltApply < 100) return;
+    lastTiltApply = nowMs;
     if (!tiltBase) tiltBase = { g: e.gamma, b: e.beta };
     const clamp = v => Math.max(-1, Math.min(1, v));
     const gx = clamp((e.gamma - tiltBase.g) / 35);   // 左右（-1〜1）
     const by = clamp((e.beta - tiltBase.b) / 35);    // 前後（-1〜1）
-    sg += (gx - sg) * 0.25; sb += (by - sb) * 0.25;  // なめらかにする
-    const t = ctx.currentTime;
+    sg += (gx - sg) * 0.5; sb += (by - sb) * 0.5;  // なめらかにする
     // 左右：低音の明るさ（左で暗く、右で明るく）
-    droneFilter.frequency.setTargetAtTime(560 * Math.pow(3.2, sg), t, 0.25);
+    glide(droneFilter.frequency, 560 * Math.pow(3.2, sg), 0.25);
     // 前後：5度とオクターブの量（手前で薄く、奥で厚く）、うなりの速さ
     const fifth = droneParts[2], oct = droneParts[3];
-    if (fifth) fifth.g.gain.setTargetAtTime(fifth.level * (1 + 0.9 * sb), t, 0.3);
-    if (oct) { oct.g.gain.setTargetAtTime(oct.level * (1 + 1.2 * sb), t, 0.3); oct.b.detune.setTargetAtTime(9 + 14 * sb, t, 0.3); }
+    if (fifth) glide(fifth.g.gain, fifth.level * (1 + 0.9 * sb), 0.3);
+    if (oct) { glide(oct.g.gain, oct.level * (1 + 1.2 * sb), 0.3); glide(oct.b.detune, 9 + 14 * sb, 0.3); }
     tiltX = sg; tiltY = sb;
   }
 
@@ -587,10 +609,29 @@
   document.getElementById("clear").addEventListener("click", () => { drops.length = 0; });
   document.getElementById("inkbtn").addEventListener("click", () => { erasing = 30; });
   const muteBtn = document.getElementById("mute");
+  // ぜんぶ止める：音を止め、傾きを切り、滴と墨を消し、低音を元に戻す
+  function panic() {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    tiltOn = false; removeEventListener("deviceorientation", onTilt);
+    tiltBtn.classList.remove("on"); tiltBtn.textContent = "傾き";
+    tiltX = tiltY = 0; sg = sb = 0;
+    [...voices.keys()].forEach(id => voiceOff(id)); live.clear();
+    drops.length = 0;
+    wk.clearRect(0, 0, wet.width, wet.height); dk.clearRect(0, 0, dry.width, dry.height);
+    rk.clearRect(0, 0, trace.width, trace.height); dryLevel = 0; lastInk = 0; erasing = 0;
+    glide(droneFilter.frequency, 520, 0.1);
+    droneParts.forEach(pt => { glide(pt.g.gain, pt.level, 0.1); });
+    master.gain.cancelScheduledValues(t);
+    master.gain.setTargetAtTime(0, t, 0.05);
+    running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on");
+  }
+  document.getElementById("panic").addEventListener("click", panic);
+
   muteBtn.addEventListener("click", () => {
     if (!ctx) return;
-    if (running) { master.gain.setTargetAtTime(0, ctx.currentTime, 0.8); running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on"); }
-    else { ctx.resume(); master.gain.setTargetAtTime(0.8, ctx.currentTime, 1.2); running = true; muteBtn.textContent = "止める"; muteBtn.classList.remove("on"); }
+    if (running) { glide(master.gain, 0, 0.8); running = false; muteBtn.textContent = "鳴らす"; muteBtn.classList.add("on"); }
+    else { ctx.resume(); glide(master.gain, 0.8, 1.2); running = true; muteBtn.textContent = "止める"; muteBtn.classList.remove("on"); }
   });
 
   // 傾き：使える端末だけボタンを出す
@@ -616,6 +657,7 @@
     document.getElementById("start").classList.add("hidden");
     document.getElementById("bar").classList.remove("hidden");
     document.getElementById("bar2").classList.remove("hidden");
+    document.getElementById("panic").classList.remove("hidden");
   });
 })();
 </script>
